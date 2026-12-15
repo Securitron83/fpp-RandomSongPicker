@@ -28,11 +28,7 @@ make FPP_SRC="${FPP_SRC}" -j"$(nproc)"
 
 echo "fpp-RandomSongPicker: Install complete."
 
-# Restart fppd so the new command is picked up immediately
-if systemctl is-active --quiet fppd 2>/dev/null; then
-    echo "fpp-RandomSongPicker: Restarting fppd..."
-    systemctl restart fppd
-    echo "fpp-RandomSongPicker: fppd restarted — 'Insert Random Item with History' command is now available."
-else
-    echo "fpp-RandomSongPicker: fppd is not running — start it to load the 'Insert Random Item with History' command."
-fi
+# Ask FPP to restart fppd at a safe moment (never mid-show) so the new
+# command loads.
+( set +u; source "${FPPDIR:-/opt/fpp}/scripts/common" && setSetting restartFlag 1 ) || true
+echo "fpp-RandomSongPicker: restart fppd when FPP asks to load the 'Insert Random Item with History' command."

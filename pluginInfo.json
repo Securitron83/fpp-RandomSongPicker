@@ -4,30 +4,50 @@
     "description": "Pick a random, non-recently-played song from a source playlist and write it to an output playlist. Add the command to any playlist to replace cron-based random selection.",
     "author": "Securitron83",
     "srcURL": "https://github.com/Securitron83/fpp-RandomSongPicker.git",
-    "homeURL": "https://github.com/Securitron83/fpp-RandomSongPicker",
     "bugURL": "https://github.com/Securitron83/fpp-RandomSongPicker/issues",
+    "homeURL": "https://github.com/Securitron83/fpp-RandomSongPicker",
     "iconURL": "https://raw.githubusercontent.com/Securitron83/fpp-RandomSongPicker/master/icon.png",
+    "allowUpdates": 1,
+    "releaseNotesStyle": "gitHistory",
+    "privacy": {
+        "summary": "Runs on this device only. Picks songs from a playlist you choose and writes them to another playlist you choose.",
+        "sends": [],
+        "collects": [
+            {
+                "what": "names of recently picked songs (play history)",
+                "about": "operator",
+                "keptDays": null,
+                "canDelete": false,
+                "where": "/home/fpp/media/logs/ (song_picker_<playlist>_history.txt)"
+            }
+        ],
+        "sensors": [],
+        "remoteAccess": "none",
+        "systemChanges": [
+            {
+                "kind": "core-settings",
+                "what": "Rewrites the output playlist you choose, in FPP's playlists folder"
+            },
+            {
+                "kind": "download",
+                "what": "Installs g++, make and libjsoncpp-dev from apt at install time to build the plugin"
+            }
+        ],
+        "closedCode": false,
+        "other": "none"
+    },
     "versions": [
         {
             "minFPPVersion": "9.0",
-            "maxFPPVersion": "9.999",
+            "maxFPPVersion": "9.99",
             "branch": "master",
-            "sha": "",
-            "allowUpdates": 1
+            "sha": ""
         },
         {
             "minFPPVersion": "10.0",
             "maxFPPVersion": "0",
             "branch": "master",
-            "sha": "",
-            "allowUpdates": 1
-        }
-    ],
-    "menuItems": [
-        {
-            "title": "Random Song Picker",
-            "page": "content.php",
-            "type": "content"
+            "sha": ""
         }
     ]
 }
