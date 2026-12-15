@@ -6,6 +6,7 @@
     "srcURL": "https://github.com/Securitron83/fpp-RandomSongPicker.git",
     "homeURL": "https://github.com/Securitron83/fpp-RandomSongPicker",
     "bugURL": "https://github.com/Securitron83/fpp-RandomSongPicker/issues",
+    "iconURL": "https://raw.githubusercontent.com/Securitron83/fpp-RandomSongPicker/master/icon.png",
     "versions": [
         {
             "minFPPVersion": "9.0",
