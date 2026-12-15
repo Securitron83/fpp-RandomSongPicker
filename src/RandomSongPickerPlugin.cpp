@@ -30,6 +30,8 @@
  * "Clear Playlist Main"
  *   Clears the mainPlaylist section of a playlist, leaving Lead In/Out intact.
  *
+ * Playlists are read and written through FPP's HTTP API (/api/playlist/<name>).
+ *
  * History is stored per source playlist at:
  *   /home/fpp/media/logs/song_picker_<source>_history.txt
  * Delete that file to reset the play history.
@@ -45,6 +47,7 @@
 // FPP plugin API
 #include <Plugin.h>
 #include <Player.h>
+#include <common.h>      // urlHelper()
 #include <commands/Commands.h>
 #include <log.h>
 
@@ -61,8 +64,59 @@
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-static const std::string PLAYLISTS_DIR = "/home/fpp/media/playlists/";
 static const std::string HISTORY_DIR   = "/home/fpp/media/logs/";
+
+// Playlists are read and saved through FPP's documented HTTP API, never by
+// touching the files in /home/fpp/media/playlists/ directly.
+static const std::string PLAYLIST_API = "http://localhost/api/playlist/";
+static const unsigned int API_TIMEOUT_S = 10;
+
+static std::string urlEncode(const std::string& s) {
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : s) {
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+            out += (char)c;
+        } else {
+            out += '%';
+            out += hex[c >> 4];
+            out += hex[c & 15];
+        }
+    }
+    return out;
+}
+
+// Parse an API response. urlHelper() reports success for any HTTP answer, so an
+// error comes back as {"Status": "Error", "Message": ...} in the body.
+static std::string parseApiResponse(const std::string& name, const std::string& resp, Json::Value& root) {
+    Json::CharReaderBuilder builder;
+    std::string errs;
+    std::istringstream in(resp);
+    if (!Json::parseFromStream(builder, in, &root, &errs) || !root.isObject())
+        return "Unexpected answer from FPP for playlist '" + name + "'";
+    if (root.isMember("Status") && root["Status"].asString() == "Error")
+        return "Playlist '" + name + "': " + root.get("Message", "error").asString();
+    return {};
+}
+
+// GET /api/playlist/<name>. Returns an error message, or "" on success.
+static std::string apiGetPlaylist(const std::string& name, Json::Value& root) {
+    std::string resp;
+    if (!urlHelper("GET", PLAYLIST_API + urlEncode(name), resp, API_TIMEOUT_S))
+        return "Could not reach FPP's API to read playlist '" + name + "'";
+    return parseApiResponse(name, resp, root);
+}
+
+// POST /api/playlist/<name>. Returns an error message, or "" on success.
+static std::string apiSavePlaylist(const std::string& name, const Json::Value& root) {
+    Json::StreamWriterBuilder writer;
+    writer["indentation"] = "";
+    std::string resp;
+    if (!urlHelper("POST", PLAYLIST_API + urlEncode(name), Json::writeString(writer, root), resp, API_TIMEOUT_S))
+        return "Could not reach FPP's API to save playlist '" + name + "'";
+    Json::Value answer;
+    return parseApiResponse(name, resp, answer);
+}
 
 // ---------------------------------------------------------------------------
 // Forward declarations
@@ -162,28 +216,16 @@ public:
 
     std::string clearPlaylistMain(const std::string& name) {
         std::lock_guard<std::mutex> lk(m_mutex);
-        std::string path = PLAYLISTS_DIR + name + ".json";
-
-        std::ifstream fin(path);
-        if (!fin.is_open()) return "Cannot open playlist: " + path;
-
         Json::Value root;
-        Json::CharReaderBuilder builder;
-        std::string errs;
-        if (!Json::parseFromStream(builder, fin, &root, &errs))
-            return "Failed to parse '" + path + "': " + errs;
-        fin.close();
+        std::string err = apiGetPlaylist(name, root);
+        if (!err.empty()) return err;
 
         root["mainPlaylist"]                   = Json::Value(Json::arrayValue);
         root["playlistInfo"]["total_duration"] = 0.0;
         root["playlistInfo"]["total_items"]    = 0;
 
-        Json::StreamWriterBuilder writer;
-        writer["indentation"] = "  ";
-
-        std::ofstream fout(path, std::ios::trunc);
-        if (!fout.is_open()) return "Cannot write playlist: " + path;
-        fout << Json::writeString(writer, root);
+        err = apiSavePlaylist(name, root);
+        if (!err.empty()) return err;
 
         LogInfo(VB_GENERAL, "RandomSongPicker: cleared mainPlaylist in '%s'\n", name.c_str());
         return "Cleared: " + name;
@@ -252,16 +294,11 @@ private:
     }
 
     std::string readPlaylist(const std::string& name, Json::Value& items, int* leadInCount = nullptr) {
-        std::string path = PLAYLISTS_DIR + name + ".json";
-        std::ifstream f(path);
-        if (!f.is_open()) return "Cannot open source playlist: " + path;
         Json::Value root;
-        Json::CharReaderBuilder builder;
-        std::string errs;
-        if (!Json::parseFromStream(builder, f, &root, &errs))
-            return "Failed to parse '" + path + "': " + errs;
+        std::string err = apiGetPlaylist(name, root);
+        if (!err.empty()) return err;
         if (!root.isMember("mainPlaylist") || !root["mainPlaylist"].isArray())
-            return "'" + path + "' has no mainPlaylist array";
+            return "Playlist '" + name + "' has no mainPlaylist array";
         items = root["mainPlaylist"];
         if (leadInCount)
             *leadInCount = (root.isMember("leadIn") && root["leadIn"].isArray())
@@ -294,51 +331,32 @@ private:
     }
 
     std::string writeOutputPlaylist(const std::string& name, const Json::Value& item, bool replacePrevious) {
-        std::string path = PLAYLISTS_DIR + name + ".json";
         double itemDuration = item.isMember("duration") ? item["duration"].asDouble() : 0.0;
 
-        Json::StreamWriterBuilder writer;
-        writer["indentation"] = "  ";
+        // The output playlist may not exist yet; that is not an error here.
+        Json::Value existing;
+        bool haveExisting = apiGetPlaylist(name, existing).empty();
 
-        // Append mode: read existing playlist and add item to the end
-        if (!replacePrevious) {
-            std::ifstream fin(path);
-            if (fin.is_open()) {
-                Json::Value existing;
-                Json::CharReaderBuilder builder;
-                std::string errs;
-                if (Json::parseFromStream(builder, fin, &existing, &errs) &&
-                    existing.isMember("mainPlaylist") && existing["mainPlaylist"].isArray()) {
-                    existing["mainPlaylist"].append(item);
-                    double prev = existing["playlistInfo"].isMember("total_duration")
-                                      ? existing["playlistInfo"]["total_duration"].asDouble() : 0.0;
-                    existing["playlistInfo"]["total_duration"] = prev + itemDuration;
-                    existing["playlistInfo"]["total_items"]    = (int)existing["mainPlaylist"].size();
-                    std::ofstream fout(path, std::ios::trunc);
-                    if (!fout.is_open()) return "Cannot write output playlist: " + path;
-                    fout << Json::writeString(writer, existing);
-                    return {};
-                }
-            }
-            // Fall through: no valid existing playlist — create fresh
+        // Append mode: add the item to the end of the existing playlist
+        if (!replacePrevious && haveExisting &&
+            existing.isMember("mainPlaylist") && existing["mainPlaylist"].isArray()) {
+            existing["mainPlaylist"].append(item);
+            double prev = existing["playlistInfo"].isMember("total_duration")
+                              ? existing["playlistInfo"]["total_duration"].asDouble() : 0.0;
+            existing["playlistInfo"]["total_duration"] = prev + itemDuration;
+            existing["playlistInfo"]["total_items"]    = (int)existing["mainPlaylist"].size();
+            return apiSavePlaylist(name, existing);
         }
 
-        // Replace mode: replace mainPlaylist only, preserve leadIn/leadOut
+        // Replace mode (or no valid playlist yet): replace mainPlaylist only,
+        // keeping Lead In / Lead Out if the playlist already has them.
         Json::Value leadIn  = Json::Value(Json::arrayValue);
         Json::Value leadOut = Json::Value(Json::arrayValue);
-        {
-            std::ifstream fin(path);
-            if (fin.is_open()) {
-                Json::Value existing;
-                Json::CharReaderBuilder builder;
-                std::string errs;
-                if (Json::parseFromStream(builder, fin, &existing, &errs)) {
-                    if (existing.isMember("leadIn")  && existing["leadIn"].isArray())
-                        leadIn  = existing["leadIn"];
-                    if (existing.isMember("leadOut") && existing["leadOut"].isArray())
-                        leadOut = existing["leadOut"];
-                }
-            }
+        if (haveExisting) {
+            if (existing.isMember("leadIn")  && existing["leadIn"].isArray())
+                leadIn  = existing["leadIn"];
+            if (existing.isMember("leadOut") && existing["leadOut"].isArray())
+                leadOut = existing["leadOut"];
         }
 
         Json::Value root;
@@ -355,10 +373,7 @@ private:
         root["playlistInfo"]["total_duration"] = itemDuration;
         root["playlistInfo"]["total_items"]    = 1;
 
-        std::ofstream f(path, std::ios::trunc);
-        if (!f.is_open()) return "Cannot write output playlist: " + path;
-        f << Json::writeString(writer, root);
-        return {};
+        return apiSavePlaylist(name, root);
     }
 
     void registerCommands() {
